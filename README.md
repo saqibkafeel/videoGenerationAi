@@ -26,7 +26,7 @@ The first run installs everything and downloads the models (very large, so it ta
 | Cell | Step |
 |------|------|
 | 1 | Settings + GPU check |
-| 2 | Clones InfiniteTalk and installs PyTorch 2.4.1, xformers, flash-attn and requirements |
+| 2 | Clones InfiniteTalk and installs the **latest** PyTorch, xformers and all requirements (no version pins; works on Colab's newest Python) |
 | 3 | Downloads Wan2.1-I2V-14B-480P, chinese-wav2vec2-base and the InfiniteTalk weights from Hugging Face |
 | 4 | Asks you to upload the influencer image |
 | 5 | Asks you for the voice-over text |
@@ -63,6 +63,13 @@ InfiniteTalk runs a **14-billion-parameter** model. Be realistic about Colab:
 - Videos up to about **1 minute** from a single image look best. Beyond that, colour drift gets stronger. For long scripts, split the text and generate several clips.
 - Audio quality drives lip sync. The default TTS is clean, but you can edit the notebook to use your own recorded audio.
 
+## Notes on the install
+
+- All packages are installed at their **latest** versions, so this works with Colab's current Python (3.13 included).
+- `flash-attn` is skipped on purpose (it is optional, InfiniteTalk falls back to PyTorch's built-in attention and compiling it takes very long).
+- `xfuser` is only used for multi-GPU, so a tiny stand-in module is used on single-GPU Colab.
+- Because upstream was developed against older libraries, a very new release of some package could still break something. If so, please open an issue with the error text.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -70,8 +77,8 @@ InfiniteTalk runs a **14-billion-parameter** model. Be realistic about Colab:
 | "No GPU found" | Runtime → Change runtime type → pick a GPU, then run all again |
 | CUDA out of memory | Set `QUANT = "on"`, `RESOLUTION = "480"`, enable High-RAM, **Runtime → Restart session**, run all again |
 | Session crashes during model load (RAM) | Use High-RAM runtime or an A100 |
-| `No matching distribution found for torch==2.4.1` | Your Colab Python is too new (3.13+). Use **Runtime → Change runtime type** and select an older runtime version if offered |
-| flash-attn install fails or is very slow | The notebook tries a prebuilt wheel first, then compiles (slow). Retry, or use an older runtime version |
+| Install cell reports `WARN: could not install ...` | Usually harmless. The cell then checks that InfiniteTalk imports and installs any missing module automatically. If that check fails, copy the error into an issue |
+| `CUDA not usable` message during install | The cell automatically retries with the CUDA 12.6 build of PyTorch |
 | Disk full | Use a runtime with more disk (A100 runtimes have more) and **Runtime → Disconnect and delete runtime** before retrying |
 | TTS fails | edge-tts needs internet access to Microsoft's service. Retry, or change `VOICE` |
 
