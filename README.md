@@ -4,6 +4,9 @@
 > Script formatting (headings, pauses), Kokoro voice studio with demo players, emotion per sentence, resumable 10-minute videos, CPU-friendly.
 > **[Read the Version 2 guide](version2/README.md)** &nbsp;|&nbsp; [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/saqibkafeel/videoGenerationAi/blob/main/version2/VideoGenerationAI_v2.ipynb) [![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/saqibkafeel/videoGenerationAi/blob/main/version2/VideoGenerationAI_v2.ipynb)
 >
+> ## 🆕 Version 3: locked-character AI teacher (Wan2.1 1.3B)
+> Upload a photo → detailed prompt → lock the character → voice-over text **or** mp3 → emotion-driven, lip-synced teacher video. **[Read the Version 3 guide](version3/README.md)** &nbsp;|&nbsp; [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/saqibkafeel/videoGenerationAi/blob/main/version3/VideoGenerationAI_v3.ipynb)
+>
 > Version 1 below is unchanged.
 
 
