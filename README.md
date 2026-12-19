@@ -1,5 +1,12 @@
 # videoGenerationAi – Influencer talking video, free & low-power
 
+> ## 🆕 Version 2 is here: AI course instructor
+> Script formatting (headings, pauses), Kokoro voice studio with demo players, emotion per sentence, resumable 10-minute videos, CPU-friendly.
+> **[Read the Version 2 guide](version2/README.md)** &nbsp;|&nbsp; [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/saqibkafeel/videoGenerationAi/blob/main/version2/VideoGenerationAI_v2.ipynb) [![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/saqibkafeel/videoGenerationAi/blob/main/version2/VideoGenerationAI_v2.ipynb)
+>
+> Version 1 below is unchanged.
+
+
 Upload **one influencer image**, give it **voice-over text** (or your own audio), get a **lip-synced talking video (.mp4)**.
 The video length is calculated from the voice-over. It runs on a **free GPU or on plain CPU**, and picks the right model by itself.
 
