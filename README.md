@@ -1,95 +1,92 @@
-# videoGenerationAi – Influencer Talking Video on Google Colab
+# videoGenerationAi – Influencer talking video, free & low-power
 
-Upload **one influencer image**, paste **your voice-over text**, and get a **lip-synced talking-head MP4**.
-The video length is calculated automatically from the voice-over.
+Upload **one influencer image**, give it **voice-over text** (or your own audio), get a **lip-synced talking video (.mp4)**.
+The video length is calculated from the voice-over. It runs on a **free GPU or on plain CPU**, and picks the right model by itself.
 
-Built on [InfiniteTalk](https://github.com/saqibkafeel/InfiniteTalk) (Wan2.1-I2V-14B + InfiniteTalk audio weights).
+## ▶️ Open it (free, pick one)
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/saqibkafeel/videoGenerationAi/blob/main/InfiniteTalk_Colab.ipynb)
+| Platform | Free tier | Open |
+|---|---|---|
+| **Google Colab** | free GPU (limited) or CPU | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/saqibkafeel/videoGenerationAi/blob/main/VideoGenerationAI.ipynb) |
+| **Kaggle** | free GPU, about 30 h/week | [![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/saqibkafeel/videoGenerationAi/blob/main/VideoGenerationAI.ipynb) |
+| **Amazon SageMaker Studio Lab** | free CPU / GPU (account approval needed) | [![Open in Studio Lab](https://studiolab.sagemaker.aws/studiolab.svg)](https://studiolab.sagemaker.aws/import/github/saqibkafeel/videoGenerationAi/blob/main/VideoGenerationAI.ipynb) |
+| **Deepnote** | free CPU | [![Launch in Deepnote](https://deepnote.com/buttons/launch-in-deepnote.svg)](https://deepnote.com/launch?url=https%3A%2F%2Fgithub.com%2Fsaqibkafeel%2FvideoGenerationAi%2Fblob%2Fmain%2FVideoGenerationAI.ipynb) |
+| Any Jupyter / Lightning AI / Paperspace / local PC | depends | download `VideoGenerationAI.ipynb` and open it there |
 
----
+The notebook detects which platform it runs on. Only Colab and Kaggle were written with platform-specific handling; the others use the generic path (files are saved next to the notebook).
+I could not click through these launch links from my environment, so if one does not open, use Colab or download the notebook.
 
 ## Quick start (no setup)
 
-1. Click the **Open In Colab** badge above.
-2. **Runtime → Change runtime type** → choose a GPU (**A100** best, **L4** works with fp8) and enable **High-RAM** if offered.
-3. **Runtime → Run all.**
-4. When the cells ask:
-   - **Upload the influencer image** (front-facing, face and mouth clearly visible, good lighting).
-   - **Paste the voice-over text** and press Enter.
-5. Wait. The finished `.mp4` is previewed and downloaded automatically.
+1. Open the notebook with a button above.
+2. **Colab:** *Runtime → Run all*. Works with **GPU or without** (CPU runtime is fine). **Kaggle:** turn **Internet ON** in the right-hand settings (needs a verified phone number), then *Run All*.
+3. When asked, **upload the influencer image** and **paste the voice-over text**. (Kaggle: add the image with *Add Input → Upload*, or set `IMAGE_PATH` in cell 1.)
+4. Wait. The finished `.mp4` is previewed and downloaded (Kaggle: find it under *Output*).
 
-The first run installs everything and downloads the models (very large, so it takes a while). Everything is automated by the notebook, nothing to clone or configure.
+## Which model does it use? (lowest power first)
 
-## What the notebook does
+| Setting `QUALITY` | Engine | Hardware needed | What you get |
+|---|---|---|---|
+| **`eco`** (default) | **Wav2Lip** (tiny, ~0.5 GB) | any CPU, GPU optional | accurate lip sync on the face, gentle natural head/camera motion, very low power. Face stays mostly still, mouth area is a bit soft |
+| `balanced` | **InfiniteTalk** 14B, fp8, fewer steps | GPU ≥ 15 GB, ≥ 12 GB RAM, ~100 GB free disk | full head/body motion, much more natural |
+| `best` | InfiniteTalk, 40 steps | same, stronger GPU recommended | highest quality, slowest |
 
-| Cell | Step |
-|------|------|
-| 1 | Settings + GPU check |
-| 2 | Clones InfiniteTalk and installs the **latest** PyTorch, xformers and all requirements (no version pins; works on Colab's newest Python) |
-| 3 | Downloads Wan2.1-I2V-14B-480P, chinese-wav2vec2-base and the InfiniteTalk weights from Hugging Face |
-| 4 | Asks you to upload the influencer image |
-| 5 | Asks you for the voice-over text |
-| 6 | Turns the text into speech (edge-tts), measures its length and sets the video length (25 fps) |
-| 7 | Runs InfiniteTalk (streaming mode) to generate the lip-synced video |
-| 8 | Re-encodes to a universally playable H.264/AAC MP4, previews it and downloads it |
+**Honest expectation for free tiers:** InfiniteTalk downloads about 80 GB of weights. Free Colab (T4) and a normal free Kaggle session usually do **not** have enough disk/RAM for it, so on those the notebook will **automatically use the eco engine** and tell you why. InfiniteTalk is realistic on Colab Pro / paid GPUs (L4, A100) or your own machine. If InfiniteTalk starts but crashes (out of memory), `AUTO_FALLBACK` re-makes the video with the eco engine instead of failing.
 
-To make another video in the same session, re-run cells **4 to 8**.
+## Resolutions
+
+`RESOLUTION`: `auto`, **144p, 240p, 360p, 480p, 720p**. `auto` = 360p for eco, 480p for balanced/best.
+Smaller = faster and less power. The value is the **shorter side** of the video, so a portrait photo gives e.g. 360 wide.
+For InfiniteTalk the notebook patches the 144p / 240p / 360p sizes into the upstream code (it officially supports only 480p and 720p, and was trained at 480p, so very small sizes look rough there).
 
 ## Settings (cell 1)
 
-| Setting | Default | Notes |
-|---------|---------|-------|
-| `RESOLUTION` | `480` | `720` is sharper but needs more memory and time |
-| `SAMPLE_STEPS` | `40` | Upstream default. Lower is faster, lower quality |
-| `USE_TEACACHE` | `True` | Faster generation. Turn off for maximum quality |
-| `QUANT` | `auto` | `auto` uses fp8 weights on GPUs under 40 GB. `off` gives best quality if you have memory |
-| `VOICE` | `en-US-AriaNeural` | Any [edge-tts voice](https://github.com/rany2/edge-tts), including Hindi, Urdu, Arabic and more |
-| `SPEECH_RATE` | `+0%` | For example `-10%` for slower speech |
-| `SCENE_PROMPT` | natural speaking | Describe the scene or mood if you like |
+| Setting | Meaning |
+|---|---|
+| `QUALITY` | `eco` / `balanced` / `best` (table above) |
+| `ENGINE` | `auto` picks by hardware; force `lite` or `infinitetalk` |
+| `RESOLUTION` | see above |
+| `VOICE`, `SPEECH_RATE` | text-to-speech voice (edge-tts: English, Hindi, Urdu, Arabic, Spanish, French, German... you can type any [edge-tts voice](https://github.com/rany2/edge-tts)) |
+| `ADD_MOTION` | subtle head/camera movement for the eco engine so it does not look frozen |
+| `LITE_MODEL` | `wav2lip_gan` (sharper) or `wav2lip` (more stable) |
+| `FAST_LORA` | InfiniteTalk with the FusionX LoRA (4–8 steps, faster) but needs a lot of RAM |
+| `AUTO_FALLBACK` | fall back to eco if InfiniteTalk fails |
+| `IMAGE_PATH`, `AUDIO_PATH`, `VOICEOVER_TEXT` | optional: skip the prompts (useful for Kaggle "Run All"). `AUDIO_PATH` uses your own recording instead of text-to-speech |
 
-## Hardware reality check
+## Tips for the best result
 
-InfiniteTalk runs a **14-billion-parameter** model. Be realistic about Colab:
-
-- **Free T4 (16 GB VRAM, ~12 GB RAM):** very likely to run out of memory. Not recommended.
-- **L4 (24 GB) or A100 (40/80 GB) with High-RAM:** the intended targets. Colab Pro or pay-as-you-go compute units are needed for these.
-- The model download is tens of GB. Make sure the runtime has enough free disk (the notebook prints it).
-- Generation is slow (it is a large diffusion model). Longer voice-overs take proportionally longer, and Colab sessions have time limits.
-
-## Quality tips
-
-- Use a sharp, front-facing image with the mouth visible and no hand covering the face.
-- Videos up to about **1 minute** from a single image look best. Beyond that, colour drift gets stronger. For long scripts, split the text and generate several clips.
-- Audio quality drives lip sync. The default TTS is clean, but you can edit the notebook to use your own recorded audio.
-
-## Notes on the install
-
-- All packages are installed at their **latest** versions, so this works with Colab's current Python (3.13 included).
-- `flash-attn` is skipped on purpose (it is optional, InfiniteTalk falls back to PyTorch's built-in attention and compiling it takes very long).
-- `xfuser` is only used for multi-GPU, so a tiny stand-in module is used on single-GPU Colab.
-- Because upstream was developed against older libraries, a very new release of some package could still break something. If so, please open an issue with the error text.
+- Image: sharp, **front-facing**, whole face visible, no sunglasses, mouth not covered, face not tiny in the frame.
+- The eco engine edits only the lower face, so a closed, neutral mouth in the photo works best.
+- Your own studio-quality audio (`AUDIO_PATH`) always beats a synthetic voice for lip sync.
+- InfiniteTalk: clips up to ~1 minute from one image look best.
+- On CPU, 144p–360p is practical. 720p works but is slow.
 
 ## Troubleshooting
 
-| Problem | Fix |
-|---------|-----|
-| "No GPU found" | Runtime → Change runtime type → pick a GPU, then run all again |
-| CUDA out of memory | Set `QUANT = "on"`, `RESOLUTION = "480"`, enable High-RAM, **Runtime → Restart session**, run all again |
-| Session crashes during model load (RAM) | Use High-RAM runtime or an A100 |
-| Install cell reports `WARN: could not install ...` | Usually harmless. The cell then checks that InfiniteTalk imports and installs any missing module automatically. If that check fails, copy the error into an issue |
-| `CUDA not usable` message during install | The cell automatically retries with the CUDA 12.6 build of PyTorch |
-| Disk full | Use a runtime with more disk (A100 runtimes have more) and **Runtime → Disconnect and delete runtime** before retrying |
-| TTS fails | edge-tts needs internet access to Microsoft's service. Retry, or change `VOICE` |
+| Message / problem | Fix |
+|---|---|
+| `NO_FACE` | use a clearer front-facing portrait, or crop closer to the face |
+| Text-to-speech fails | it needs internet. Kaggle: Internet ON. Or provide `AUDIO_PATH` |
+| Model download fails on Kaggle/Studio Lab | Internet must be ON; retry the cell |
+| Colab says no GPU available | do nothing: run on the CPU runtime, the notebook adapts |
+| "InfiniteTalk is not possible here" | expected on free tiers, the eco engine is used instead |
+| InfiniteTalk out of memory | keep `AUTO_FALLBACK` on, or use `eco`, or a bigger GPU |
+| Mouth looks soft/blurry | use `wav2lip_gan`, 480p+, a sharper source image |
+| Install errors from a very new library version | open an issue with the error text |
 
-I wrote the notebook from the upstream InfiniteTalk README and code, but it has **not been executed on a live Colab GPU**. If a cell fails in your session, open an issue with the error text.
+## What has and has not been tested
 
-## Responsible use
+- **Tested** (in a CPU sandbox, with stand-in model weights because model hosts are blocked there): hardware detection and engine fallback logic, the whole eco pipeline from image + audio to an MP4 whose length matches the audio, 144p–720p output sizes, the InfiniteTalk low-resolution patch applied to the upstream source.
+- **Not tested:** the real Wav2Lip/InfiniteTalk weights, downloads from Hugging Face, text-to-speech, real GPU runs, and the Kaggle / Studio Lab / Deepnote launch links. The first real run may need a small fix. Please open an issue with the error text.
 
-Only use images of people who have given you permission, and label AI-generated videos where required by law or platform rules. InfiniteTalk's license terms prohibit misleading or harmful content.
+## Licences and responsible use
+
+- InfiniteTalk and Wan2.1: Apache 2.0.
+- **Wav2Lip (eco engine): the code and pretrained weights are for research / non-commercial use.** For commercial influencer content use the InfiniteTalk engine or get a licence from the Wav2Lip authors.
+- Only use images of people who consented, and label AI-generated video where laws or platforms require it.
 
 ## Credits
 
-- [InfiniteTalk](https://github.com/MeiGen-AI/InfiniteTalk) by MeiGen-AI (Apache 2.0)
-- [Wan2.1](https://github.com/Wan-Video/Wan2.1) by Alibaba
-- [edge-tts](https://github.com/rany2/edge-tts) for text-to-speech
+[InfiniteTalk](https://github.com/MeiGen-AI/InfiniteTalk) · [Wan2.1](https://github.com/Wan-Video/Wan2.1) · [Wav2Lip](https://github.com/Rudrabha/Wav2Lip) · [edge-tts](https://github.com/rany2/edge-tts)
+
+`lite_infer.py` is the eco-engine script; the notebook embeds the same code, so the notebook alone is enough.
