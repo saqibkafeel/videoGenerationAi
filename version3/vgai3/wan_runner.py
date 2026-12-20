@@ -101,6 +101,34 @@ def write_mp4(video, out: str, fps: int, ffmpeg: str = "ffmpeg", crf: int = 14):
     os.replace(tmp, out)
 
 
+# ------------------------------------------------------------------ building one clip
+def prepare_reference(ref_path: str, frame_num: int, size, device):
+    """What WanVace.prepare_source does for 'no source video + one reference photo', but for ANY size.
+    (The official method refuses every size except 480x832 and 720x1280.) The photo must already have the exact size."""
+    import numpy as np
+    import torch
+    from PIL import Image
+    W, H = size
+    sv = torch.zeros((3, frame_num, H, W), device=device)
+    sm = torch.ones_like(sv)
+    im = Image.open(ref_path).convert("RGB")
+    if im.size != (W, H):
+        im = im.resize((W, H), Image.BICUBIC)
+    ref = torch.from_numpy(np.asarray(im).copy()).float().div(127.5).sub(1.0).permute(2, 0, 1).unsqueeze(1).to(device)   # 3,1,H,W in [-1,1]
+    return [sv], [sm], [[ref]]
+
+
+def make_clip_fn(pipe, mode: str, job: dict, prompt: str, seed: int, neg: str, size, dev):
+    def make():
+        kw = dict(size=size, frame_num=job["frame_num"], shift=job["shift"], sample_solver="unipc", sampling_steps=job["steps"],
+                  guide_scale=job["guide_scale"], n_prompt=neg, seed=seed, offload_model=False)
+        if mode == "reference":
+            sv, sm, sr = prepare_reference(job["reference"], job["frame_num"], size, dev)
+            return pipe.generate(prompt, sv, sm, sr, **kw)
+        return pipe.generate(prompt, **kw)
+    return make
+
+
 # ------------------------------------------------------------------ progress
 def progress(iterable, *a, **k):
     """Replacement for tqdm inside Wan: one clear log line per denoising step with a time estimate
@@ -127,6 +155,11 @@ def _is_oom(e: BaseException) -> bool:
 def _cleanup():
     import torch
     gc.collect()
+    try:                                     # give freed memory back to the OS (keeps the 12 GB RAM machine healthy)
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001
+        pass
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
@@ -167,11 +200,7 @@ def generate_with_retries(make_video, pipe, attn, base_budget: int, log=log, max
                 raise
             last = e
             log(f"   GPU memory full (try {attempt}/{max_tries}); freeing memory and using {budget // 2 // 1_000_000} MB attention blocks")
-            try:
-                pipe.model.cpu()
-            except Exception:  # noqa: BLE001
-                pass
-            _cleanup()
+            _cleanup()                     # the model stays on the GPU (moving 8 GB to a 12 GB RAM machine could crash the session)
             budget //= 2
             continue
         if not video_ok(video):
@@ -230,14 +259,14 @@ def main(job_path: str) -> int:
     log(f"step 2/3: loading the video model (precision {str(dtype).replace('torch.', '')})")
     common = dict(config=cfg, checkpoint_dir=ckpt, device_id=0, rank=0, t5_fsdp=False, dit_fsdp=False, use_usp=False, t5_cpu=False)
     pipe = wan.WanVace(**common) if mode == "reference" else wan.WanT2V(**common)
-    pipe.model.cpu()                        # the big model sits in CPU RAM; it visits the GPU only while sampling
-    _cleanup()
+    _cleanup()                              # the video model stays on the GPU the whole time (a CPU copy would need 8+ GB of the 12 GB RAM)
     W, H = (int(v) for v in job["size"].split("*"))
     size = (W, H)
     free, total = torch.cuda.mem_get_info()
     model_bytes = sum(p.numel() * p.element_size() for p in pipe.model.parameters())
-    base_budget = int(min(2.0e9, max(0.25e9, 0.10 * (free - model_bytes))))
-    log(f"   GPU memory free {free / 1e9:.1f} GB, video model {model_bytes / 1e9:.1f} GB (attention block budget {base_budget // 1_000_000} MB)")
+    on_gpu = next(pipe.model.parameters()).is_cuda
+    base_budget = int(min(2.0e9, max(0.25e9, 0.10 * (free if on_gpu else free - model_bytes))))
+    log(f"   GPU memory free {free / 1e9:.1f} GB with the video model ({model_bytes / 1e9:.1f} GB) loaded (attention block budget {base_budget // 1_000_000} MB)")
     log(f"step 3/3: generating {len(todo)} clip(s) at {W}x{H}, {job['frame_num']} frames, {job['steps']} steps")
     for i, c in enumerate(todo):
         t1 = time.time()
@@ -245,13 +274,7 @@ def main(job_path: str) -> int:
         torch.cuda.reset_peak_memory_stats()
         log("   preparing (VAE encode / moving model to GPU) ...")
 
-        def make():
-            kw = dict(size=size, frame_num=job["frame_num"], shift=job["shift"], sample_solver="unipc", sampling_steps=job["steps"],
-                      guide_scale=job["guide_scale"], n_prompt=neg, seed=c["seed"], offload_model=True)
-            if mode == "reference":
-                sv, sm, sr = pipe.prepare_source([None], [None], [[job["reference"]]], job["frame_num"], size, dev)
-                return pipe.generate(c["prompt"], sv, sm, sr, **kw)
-            return pipe.generate(c["prompt"], **kw)
+        make = make_clip_fn(pipe, mode, job, c["prompt"], c["seed"], neg, size, dev)
 
         try:
             video = generate_with_retries(make, pipe, wan_attn, base_budget)
