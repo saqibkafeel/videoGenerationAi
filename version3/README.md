@@ -14,11 +14,14 @@ Versions 1 and 2 are unchanged (Version 3 re-uses the Version 2 voice studio, sc
 | Emotion from text or audio | Text: v2 rules (10 emotions). Audio: loudness, pitch, pitch movement, pace and question-rise of each spoken segment, plus the words if you let it transcribe. |
 | Same character every time | Locked identity prompt + locked seed + locked photo + same settings, stored in a **character pack**. Clips are generated once per emotion and **reused** by all later videos. Identity can still drift slightly *between emotions* (Wan 1.3B is a small model). Preview and lock the look you like. |
 | Under 100 GB | ≈ **26–30 GB** total (table below). |
-| 144/240/360p | Wan only makes **480p** clips; other sizes are made by resizing. |
+| Resolutions 144p … 1080p (default 720p) | The size you pick is the size of the **finished file**. Wan itself generates at `GEN_QUALITY`: 352×624 on a free T4 (`auto`), 480×832 on bigger GPUs, 256×448 in emergencies. 720p/1080p are scaled up with sharpening, so they are bigger, not more detailed. |
+| "Small clips merged so nobody can tell" | Clips are 2–5 s (`CLIP_SECONDS`). Joins are hidden by (1) starting each new clip at the frame whose pose best matches the previous clip, (2) a 0.6 s smooth cross-fade, (3) looping long stretches forward-and-back, (4) the same identity prompt, seed and photo in every clip. This hides joins well for a talking head; it cannot make an invented 10-minute performance. A very different emotion can still show a small pose change. |
 
 **Not yet verified (I could not test these here – no GPU, no model download access):** the real Wan models, their speed on a free T4 (T4 has no native bf16, so it may be slow), free-GPU quota,
 Colab/Kaggle widget behaviour, and Wav2Lip quality with the real weights. What *was* tested: all logic end to end with a **test-only fake clip generator** and stand-in Wav2Lip weights, the low-RAM text-encoder loader (gives identical output to Wan's loader on a tiny model), character save/load/zip, emotion-from-audio, assembly and lip-sync plumbing.
 Expect rough edges on the first real run; the notebook explains every error.
+
+**Free T4 memory (what was fixed after the first Colab report):** the video model must fit in 15 GB. Wan's attention needs the `flash_attn` package (not installable on a T4) and its fallback builds a 25 GB score matrix. `vgai3/wan_attn.py` now computes the same attention in small blocks (exact result, ~0.6 GB). The big model stays in CPU RAM and visits the GPU only while sampling; on an out-of-memory error the clip is retried with half-size blocks (up to 3 times); on a T4 `PRECISION=auto` uses fp16 (fast) and falls back to bf16 if the picture is invalid. Peak GPU memory per clip is printed so you can see the margin. These changes are tested on CPU (exactness of the attention, a small Wan model run, the retry logic) but **not yet on a real T4**.
 
 Other honest limits: clips are ~5 s, so long lectures **repeat movements** (looping with cross-fades; `CLIP_VARIANTS` 2–3 reduces it). Hands are the weakest part of 1.3B models. Free Colab RAM is 12.7 GB; Wan's own code needs ~23 GB to load its text encoder, so this version loads it straight onto the GPU instead (`vgai3/wan_runner.py`).
 
@@ -62,6 +65,7 @@ I could not click these launch links from my environment. If one fails, use Cola
 | BLIP caption model (only if `USE_CAPTION`) | ~1 GB |
 | Python packages (diffusers, transformers, …; PyTorch is already on Colab/Kaggle) | ~6–8 GB |
 | Each emotion clip | a few MB |
+| Final video files | ~3–8 MB per minute at 720p |
 | **Total** | **≈ 26–30 GB** |
 
 ## Options (every one is also explained inside the notebook)

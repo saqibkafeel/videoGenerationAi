@@ -39,7 +39,7 @@ class Character:
     steps: int = 30                    # sampling steps (quality vs time)
     guide_scale: float = 5.0           # how strongly the prompt is followed
     shift: float = 0.0                 # 0 = automatic (T2V 5.0, VACE 16.0)
-    frame_num: int = 81                # 81 frames = 5.06 s at 16 fps (Wan's native clip length)
+    frame_num: int = 49                # 4n+1 frames at 16 fps: 33 = 2 s, 49 = 3 s, 65 = 4 s, 81 = 5 s (more frames = more GPU memory and time)
     extra_negative: str = ("blurry face, distorted face, extra fingers, deformed hands, mouth wide open without speaking, closed eyes, "
                            "looking away from the camera, text, subtitles, watermark")
     schema: int = SCHEMA
@@ -57,6 +57,17 @@ class Character:
 
     def negative(self, base: str) -> str:
         return (base.rstrip("，, ") + ", " + self.extra_negative).strip(", ")
+
+
+GEN_SIZES = {"standard": (480, 832), "low": (352, 624), "tiny": (256, 448)}   # (short, long) side that Wan generates; multiples of 16
+CLIP_FRAMES = {2: 33, 3: 49, 4: 65, 5: 81}
+
+
+def resolve_gen_size(portrait: bool, quality: str, gpu_gb: float) -> str:
+    """Wan generation size as 'W*H'. 'auto' = standard on big GPUs (>=22 GB), low on a free T4."""
+    q = quality if quality in GEN_SIZES else ("standard" if gpu_gb >= 22 else "low")
+    short, long_ = GEN_SIZES[q]
+    return f"{short}*{long_}" if portrait else f"{long_}*{short}"
 
 
 def _h(s: str) -> str:

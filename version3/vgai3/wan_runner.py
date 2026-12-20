@@ -101,6 +101,74 @@ def write_mp4(video, out: str, fps: int, ffmpeg: str = "ffmpeg", crf: int = 14):
     os.replace(tmp, out)
 
 
+# ------------------------------------------------------------------ memory-safe generation
+def _is_oom(e: BaseException) -> bool:
+    import torch
+    return isinstance(e, torch.cuda.OutOfMemoryError) or "out of memory" in str(e).lower()
+
+
+def _cleanup():
+    import torch
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def pick_dtype(precision: str):
+    """bf16 on GPUs that have it natively (A100, L4, ...). On a T4 (no bf16 tensor cores) 'auto' uses fp16, which is much faster."""
+    import torch
+    if precision == "bf16":
+        return torch.bfloat16
+    if precision == "fp16":
+        return torch.float16
+    try:
+        major = torch.cuda.get_device_capability(0)[0]
+    except Exception:  # noqa: BLE001
+        major = 8
+    return torch.bfloat16 if major >= 8 else torch.float16
+
+
+def video_ok(video) -> bool:
+    import torch
+    return bool(torch.isfinite(video).all().item()) and float(video.float().std().item()) > 0.02
+
+
+def generate_with_retries(make_video, pipe, attn, base_budget: int, log=log, max_tries: int = 4):
+    """Runs make_video() and survives the two things that go wrong on small GPUs:
+    1. out-of-memory -> free memory, halve the attention memory budget, try the same clip again (same settings, same result);
+    2. fp16 overflow (NaN / flat picture) -> switch to bf16 and try again.
+    Returns the video tensor. Raises RuntimeError('OUT_OF_MEMORY ...') if all tries fail."""
+    import torch
+    budget = base_budget
+    last = None
+    for attempt in range(1, max_tries + 1):
+        attn.set_budget(budget)
+        try:
+            video = make_video()
+        except Exception as e:  # noqa: BLE001
+            if not _is_oom(e):
+                raise
+            last = e
+            log(f"   GPU memory full (try {attempt}/{max_tries}); freeing memory and using {budget // 2 // 1_000_000} MB attention blocks")
+            try:
+                pipe.model.cpu()
+            except Exception:  # noqa: BLE001
+                pass
+            _cleanup()
+            budget //= 2
+            continue
+        if not video_ok(video):
+            if pipe.param_dtype == torch.float16:
+                log("   fp16 gave an invalid picture (overflow) - switching to bf16 for this and the next clips")
+                pipe.param_dtype = torch.bfloat16
+                del video
+                _cleanup()
+                continue
+            raise RuntimeError("The generated clip is invalid (NaN or flat). Try another SEED or more STEPS.")
+        return video
+    raise RuntimeError("OUT_OF_MEMORY: " + str(last)[:200])
+
+
 # ------------------------------------------------------------------ main
 def main(job_path: str) -> int:
     job = json.load(open(job_path))
@@ -114,13 +182,16 @@ def main(job_path: str) -> int:
         log("all clips already exist (resume) - nothing to do")
         return 0
     import wan
-    from wan.configs import SIZE_CONFIGS, WAN_CONFIGS
+    from wan.configs import WAN_CONFIGS
     from wan.modules.tokenizers import HuggingfaceTokenizer
+    from vgai3 import wan_attn
     mode = job["mode"]
     cfg = WAN_CONFIGS["t2v-1.3B"]
     ckpt = job["ckpt_dir"]
     dev = torch.device("cuda:0")
     neg = (cfg.sample_neg_prompt + ", " + job["negative"]).strip(", ") if job.get("negative") else cfg.sample_neg_prompt
+    total_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
+    log(f"GPU: {torch.cuda.get_device_name(0)} ({total_gb:.1f} GB)")
 
     t0 = time.time()
     log(f"step 1/3: encoding {len(todo)} prompt(s) with the text encoder (11 GB, loaded straight to the GPU)")
@@ -133,32 +204,48 @@ def main(job_path: str) -> int:
     Cached = make_cached_encoder(store)
     t2v_mod.T5EncoderModel = Cached
     vace_mod.T5EncoderModel = Cached
+    wan_attn.install()                      # memory-safe attention (also replaces the flash_attn requirement)
 
-    log("step 2/3: loading the video model")
+    dtype = pick_dtype(job.get("precision", "auto"))
+    cfg.param_dtype = dtype
+    log(f"step 2/3: loading the video model (precision {str(dtype).replace('torch.', '')})")
     common = dict(config=cfg, checkpoint_dir=ckpt, device_id=0, rank=0, t5_fsdp=False, dit_fsdp=False, use_usp=False, t5_cpu=False)
     pipe = wan.WanVace(**common) if mode == "reference" else wan.WanT2V(**common)
-    size = SIZE_CONFIGS[job["size"]]
-    log("step 3/3: generating clips")
+    pipe.model.cpu()                        # the big model sits in CPU RAM; it visits the GPU only while sampling
+    _cleanup()
+    W, H = (int(v) for v in job["size"].split("*"))
+    size = (W, H)
+    free, total = torch.cuda.mem_get_info()
+    model_bytes = sum(p.numel() * p.element_size() for p in pipe.model.parameters())
+    base_budget = int(min(2.0e9, max(0.25e9, 0.10 * (free - model_bytes))))
+    log(f"   GPU memory free {free / 1e9:.1f} GB, video model {model_bytes / 1e9:.1f} GB (attention block budget {base_budget // 1_000_000} MB)")
+    log(f"step 3/3: generating {len(todo)} clip(s) at {W}x{H}, {job['frame_num']} frames, {job['steps']} steps")
     for i, c in enumerate(todo):
         t1 = time.time()
         log(f"CLIP {i + 1}/{len(todo)}: {c['label']}")
-        try:
+        torch.cuda.reset_peak_memory_stats()
+
+        def make():
             kw = dict(size=size, frame_num=job["frame_num"], shift=job["shift"], sample_solver="unipc", sampling_steps=job["steps"],
                       guide_scale=job["guide_scale"], n_prompt=neg, seed=c["seed"], offload_model=True)
             if mode == "reference":
                 sv, sm, sr = pipe.prepare_source([None], [None], [[job["reference"]]], job["frame_num"], size, dev)
-                video = pipe.generate(c["prompt"], sv, sm, sr, **kw)
-            else:
-                video = pipe.generate(c["prompt"], **kw)
-        except torch.cuda.OutOfMemoryError:
-            log("OUT_OF_MEMORY on the GPU. Lower 'steps' will not help; restart the runtime and run again (finished clips are kept).")
-            return 3
+                return pipe.generate(c["prompt"], sv, sm, sr, **kw)
+            return pipe.generate(c["prompt"], **kw)
+
+        try:
+            video = generate_with_retries(make, pipe, wan_attn, base_budget)
+        except RuntimeError as e:
+            if str(e).startswith("OUT_OF_MEMORY"):
+                log("OUT_OF_MEMORY on the GPU even with the smallest blocks. Lower GEN_QUALITY or CLIP_SECONDS, restart the session and run again.")
+                return 3
+            raise
         write_mp4(video, c["out"], cfg.sample_fps, job.get("ffmpeg", "ffmpeg"))
         del video
-        gc.collect()
-        torch.cuda.empty_cache()
+        _cleanup()
         el = time.time() - t0
-        log(f"   clip done in {time.time() - t1:.0f}s ({(i + 1)}/{len(todo)}; about {(el / (i + 1)) * (len(todo) - i - 1) / 60:.0f} min left)")
+        log(f"   clip done in {time.time() - t1:.0f}s, peak GPU memory {torch.cuda.max_memory_allocated() / 1e9:.1f} GB "
+            f"({i + 1}/{len(todo)}; about {(el / (i + 1)) * (len(todo) - i - 1) / 60:.0f} min left)")
     log("all clips finished")
     return 0
 

@@ -22,9 +22,10 @@ class Run:
     t0: float
     t1: float
     src0: float = 0.0   # time (s) at which this run's clip starts playing
+    off: float = 0.0    # position inside the clip (s) where it starts: chosen so the pose matches the previous run
 
 
-def plan_runs(timeline: List[dict], xf: float = 0.5, min_run: float = 1.2) -> List[Run]:
+def plan_runs(timeline: List[dict], xf: float = 0.6, min_run: float = 1.2) -> List[Run]:
     """Merge neighbouring sentences with the same emotion into runs; short runs are absorbed into the previous run.
     The runs tile [0, end] without gaps (silence belongs to the run before it)."""
     speech = [it for it in timeline if it["type"] == "speech"]
@@ -104,6 +105,46 @@ class ClipBank:
         return cv2.addWeighted(a[i], 1 - fr, a[i + 1], fr, 0)
 
 
+def variant_map(runs: List[Run]) -> Dict[int, int]:
+    """Repeated emotions rotate through their variants so the same movement does not repeat back to back."""
+    seen: Dict[str, int] = {}
+    out: Dict[int, int] = {}
+    for i, r in enumerate(runs):
+        k = seen.get(r.label, 0)
+        out[i] = k
+        seen[r.label] = k + 1
+    return out
+
+
+def _thumb(f: np.ndarray) -> np.ndarray:
+    g = cv2.cvtColor(cv2.resize(f, (24, 40), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return g - g.mean()
+
+
+def finalize_runs(runs: List[Run], bank: "ClipBank", xf: float = 0.6):
+    """Make every join invisible: the next clip does not start at its first frame but at the frame whose pose
+    (head, shoulders, hands) is closest to what the previous clip shows at that moment; then the cross-fade blends two
+    nearly identical pictures."""
+    var = variant_map(runs)
+    for i in range(1, len(runs)):
+        prev, nxt = runs[i - 1], runs[i]
+        T = nxt.src0                                   # moment the cross-fade starts
+        cur = _thumb(bank.frame(prev.label, var[i - 1], T - prev.src0 + prev.off))
+        arr = bank.frames[nxt.label][var[i] % len(bank.frames[nxt.label])]
+        n = arr.shape[0]
+        cand = range(0, max(2, n - 1))          # ping-pong playback makes any start frame valid
+        best = min(cand, key=lambda j: float(np.mean((_thumb(arr[j]) - cur) ** 2)))
+        nxt.off = best / CLIP_FPS
+
+
+def upscale(src: str, dst: str, w: int, h: int, ffmpeg: str = "ffmpeg", crf: int = 17):
+    """Scale a finished part to the final size (Lanczos + gentle sharpening)."""
+    r = subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", src, "-vf", f"scale={w}:{h}:flags=lanczos,unsharp=5:5:0.5:5:5:0.0",
+                        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p", dst], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg could not scale the video: " + r.stderr[-300:])
+
+
 def fit_size(wan_size: str, res: int):
     """Output (w, h): short side = res, same aspect as the Wan clip, even numbers."""
     W, H = (int(v) for v in wan_size.split("*"))
@@ -111,30 +152,25 @@ def fit_size(wan_size: str, res: int):
     return max(2, int(round(W * s / 2)) * 2), max(2, int(round(H * s / 2)) * 2)
 
 
-def render_range(runs: List[Run], bank: ClipBank, f0: int, f1: int, fps: int, out: str, ffmpeg: str = "ffmpeg", xf: float = 0.5,
+def render_range(runs: List[Run], bank: ClipBank, f0: int, f1: int, fps: int, out: str, ffmpeg: str = "ffmpeg", xf: float = 0.6,
                  crf: int = 16, log: Callable = print):
     """Write frames [f0, f1) of the silent video to `out` (mp4)."""
     p = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{bank.w}x{bank.h}",
                           "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
                           "-pix_fmt", "yuv420p", out], stdin=subprocess.PIPE)
-    seen: Dict[str, int] = {}
-    var_of = {}
-    for i, r in enumerate(runs):               # rotate variants over repeated emotions
-        k = seen.get(r.label, 0)
-        var_of[i] = k
-        seen[r.label] = k + 1
+    var_of = variant_map(runs)
     ri = 0
     for f in range(f0, f1):
         t = f / float(fps)
         while ri < len(runs) - 1 and t >= runs[ri].t1:
             ri += 1
         r = runs[ri]
-        img = bank.frame(r.label, var_of[ri], t - r.src0)
+        img = bank.frame(r.label, var_of[ri], t - r.src0 + r.off)
         if ri < len(runs) - 1 and t > r.t1 - xf:
             nx = runs[ri + 1]
             a = min(1.0, max(0.0, (t - (r.t1 - xf)) / xf))
             a = a * a * (3 - 2 * a)
-            img = cv2.addWeighted(img, 1 - a, bank.frame(nx.label, var_of[ri + 1], t - nx.src0), a, 0)
+            img = cv2.addWeighted(img, 1 - a, bank.frame(nx.label, var_of[ri + 1], t - nx.src0 + nx.off), a, 0)
         p.stdin.write(np.ascontiguousarray(img).tobytes())
     p.stdin.close()
     if p.wait() != 0:

@@ -9,7 +9,7 @@ from typing import Callable, Dict, Optional, Tuple
 import cv2
 
 from . import analysis as an
-from .character import Character, Pack
+from .character import CLIP_FRAMES, Character, Pack, resolve_gen_size
 from .pipeline3 import clip_plan, run_wan
 
 
@@ -24,20 +24,22 @@ def find_files(exts, roots=("/kaggle/input", "/kaggle/working", "/content", ".")
 
 
 def build_character(image_path: str, name: str, who: str, outfit: str, extra: str, use_caption: bool, behaviour: str, override: str,
-                    mode: str, seed: int, steps: int, guide: float, pack: Pack) -> Tuple[Character, Dict, str]:
+                    mode: str, seed: int, steps: int, guide: float, pack: Pack, gen_quality: str = "auto", clip_seconds: int = 3,
+                    gpu_gb: float = 0.0) -> Tuple[Character, Dict, str]:
     """Analyse the photo, compose the locked identity prompt, save a draft pack (so previews can use the reference)."""
     a = an.analyze_image(image_path, use_caption)
     if a.get("face") is None:
         raise ValueError("NO_FACE: no face found in the photo. Use a clear, front-facing photo with the whole face visible (no sunglasses).")
     identity = override.strip() or an.compose_identity_prompt(a, who, outfit, extra, a.get("caption", ""))
-    ch = Character(name=name, identity=identity, behaviour=behaviour.strip() or an.DEFAULT_BEHAVIOUR, mode=mode, seed=seed, size=a["wan_size"],
+    ch = Character(name=name, identity=identity, behaviour=behaviour.strip() or an.DEFAULT_BEHAVIOUR, mode=mode, seed=seed,
+                   size=resolve_gen_size(a["orientation"] == "portrait", gen_quality, gpu_gb), frame_num=CLIP_FRAMES.get(int(clip_seconds), 49),
                    steps=steps, guide_scale=guide)
     pack.save(ch, image_path, a)
     return ch, a, identity
 
 
 def describe(a: Dict) -> str:
-    rows = [("Photo", f"{a['width']}x{a['height']} ({a['orientation']}) -> Wan frame {a['wan_size']}"),
+    rows = [("Photo", f"{a['width']}x{a['height']} ({a['orientation']})"),
             ("Framing", a.get("framing", "?")), ("Face position", a.get("face_position", "?")),
             ("Face size", f"{a.get('face_fraction_height', 0) * 100:.0f}% of image height"),
             ("Skin tone", a.get("skin", "?")), ("Hair colour", a.get("hair", "not separable from background")),

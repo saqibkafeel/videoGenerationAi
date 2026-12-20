@@ -37,7 +37,7 @@ def X(i, **kv):
 
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "reference"
-X(0, IDENTITY_MODE=mode, RESOLUTION="144", STEPS=15, CLIP_VARIANTS=1)
+X(0, IDENTITY_MODE=mode, RESOLUTION=(sys.argv[2] if len(sys.argv) > 2 else "144"), STEPS=15, CLIP_VARIANTS=1)
 os.makedirs(ns["BASE"] + "/kokoro", exist_ok=True)
 for f in (S / "kmodels").iterdir():
     d = Path(ns["BASE"]) / "kokoro" / f.name

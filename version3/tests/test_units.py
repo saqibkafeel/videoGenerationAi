@@ -233,6 +233,148 @@ def low_ram_t5_matches_normal_loading():
 
 
 @test
+def chunked_attention_is_exact_and_bounded():
+    import torch
+    import torch.nn.functional as F
+    from vgai3 import wan_attn
+    torch.manual_seed(0)
+    q, k, v = (torch.randn(2, 300, 4, 16) for _ in range(3))
+    ref = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)).transpose(1, 2)
+    wan_attn.set_budget(50_000_000)
+    full = wan_attn.chunked_attention(q, k, v, dtype=torch.float32)
+    wan_attn.set_budget(4 * 300 * 4 * 2 * 3)      # forces many tiny blocks of 64 rows
+    small = wan_attn.chunked_attention(q, k, v, dtype=torch.float32)
+    assert torch.allclose(full, ref, atol=1e-5) and torch.allclose(small, ref, atol=1e-5), "chunking must not change the result"
+    # key padding lengths behave like real varlen attention
+    kl = torch.tensor([200, 120])
+    out = wan_attn.chunked_attention(q, k, v, k_lens=kl, dtype=torch.float32)
+    r0 = F.scaled_dot_product_attention(q[:1].transpose(1, 2), k[:1, :200].transpose(1, 2), v[:1, :200].transpose(1, 2)).transpose(1, 2)
+    assert torch.allclose(out[:1], r0, atol=1e-5)
+    # memory model: the score block for the real Wan case stays small
+    n, lk = 12, 32760
+    step = max(64, wan_attn.get_budget() // (n * lk * 6))
+    assert n * step * lk * 6 <= 4 * wan_attn.get_budget() + n * 64 * lk * 6
+    wan_attn.set_budget(600_000_000)
+
+
+@test
+def wan_model_runs_with_patched_attention():
+    wan = os.environ.get("WAN_REPO")
+    if not wan or not Path(wan).is_dir():
+        print("   (skipped: set WAN_REPO)")
+        return
+    import torch
+    torch.cuda.current_device = lambda: 0
+    try:
+        import torchvision  # noqa: F401
+    except ImportError:
+        import importlib.machinery, types
+        for m in ("torchvision", "torchvision.transforms", "torchvision.transforms.functional"):
+            mod = types.ModuleType(m); mod.__spec__ = importlib.machinery.ModuleSpec(m, None); mod.__path__ = []
+            sys.modules[m] = mod
+        sys.modules["torchvision"].transforms = sys.modules["torchvision.transforms"]
+        sys.modules["torchvision.transforms"].functional = sys.modules["torchvision.transforms.functional"]
+    sys.path.insert(0, wan)
+    from wan.modules.model import WanModel
+    from vgai3 import wan_attn
+    wan_attn.install()
+    import wan.modules.model as M
+    assert M.flash_attention is wan_attn.chunked_attention
+    torch.manual_seed(1)
+    m = WanModel(model_type="t2v", patch_size=(1, 2, 2), text_len=16, in_dim=16, dim=64, ffn_dim=128, freq_dim=32, text_dim=48,
+                 out_dim=16, num_heads=4, num_layers=2).eval()
+    x = [torch.randn(16, 3, 8, 8)]
+    ctx = [torch.randn(5, 48)]
+    seq = 3 * 4 * 4
+    with torch.no_grad():
+        wan_attn.set_budget(50_000_000)
+        a = m(x, t=torch.tensor([500]), context=ctx, seq_len=seq)[0]
+        wan_attn.set_budget(1)                      # smallest blocks
+        b = m(x, t=torch.tensor([500]), context=ctx, seq_len=seq)[0]
+    wan_attn.set_budget(600_000_000)
+    assert a.shape == x[0].shape and torch.isfinite(a).all() and torch.allclose(a, b, atol=1e-4)
+
+
+@test
+def retry_logic_survives_oom_and_fp16_overflow():
+    wan = os.environ.get("WAN_REPO")
+    import torch
+    sys.path.insert(0, wan) if wan else None
+    from vgai3 import wan_runner
+
+    class Attn:
+        budgets = []
+        def set_budget(self, b): self.budgets.append(b)
+
+    class Pipe:
+        param_dtype = torch.float16
+        class model:
+            @staticmethod
+            def cpu(): pass
+
+    calls = {"n": 0}
+    def make():
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        if calls["n"] == 3:
+            return torch.full((3, 4, 8, 8), float("nan"))
+        return torch.randn(3, 4, 8, 8)
+    pipe, attn = Pipe(), Attn()
+    out = wan_runner.generate_with_retries(make, pipe, attn, 800, log=lambda *a: None)
+    assert calls["n"] == 4 and attn.budgets == [800, 400, 200, 200] and pipe.param_dtype == torch.bfloat16
+    def always():
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+    try:
+        wan_runner.generate_with_retries(always, Pipe(), Attn(), 800, log=lambda *a: None)
+        raise AssertionError("should have failed")
+    except RuntimeError as e:
+        assert str(e).startswith("OUT_OF_MEMORY")
+    def boom():
+        raise ValueError("other")
+    try:
+        wan_runner.generate_with_retries(boom, Pipe(), Attn(), 800, log=lambda *a: None)
+        raise AssertionError
+    except ValueError:
+        pass
+
+
+@test
+def gen_size_and_clip_seconds():
+    assert character.resolve_gen_size(True, "auto", 15) == "352*624" and character.resolve_gen_size(False, "auto", 15) == "624*352"
+    assert character.resolve_gen_size(True, "auto", 40) == "480*832" and character.resolve_gen_size(True, "tiny", 80) == "256*448"
+    for sz in ("480*832", "352*624", "256*448"):
+        assert all(int(v) % 16 == 0 for v in sz.split("*")), sz
+    assert character.CLIP_FRAMES == {2: 33, 3: 49, 4: 65, 5: 81} and all((f - 1) % 4 == 0 for f in character.CLIP_FRAMES.values())
+    assert compose.fit_size("352*624", 1080) == (1080, 1914) or compose.fit_size("352*624", 1080)[0] == 1080
+    assert compose.fit_size("352*624", 720)[0] == 720 and compose.fit_size("624*352", 144)[1] == 144
+
+
+@test
+def joins_pick_matching_pose_and_upscale():
+    # clip A: dot moves right over time; clip B: the same dot path but it starts mid-way (frame 40). Join must start B near the matching frame.
+    def clip(path, shift):
+        enc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", "96x160", "-r", "16", "-i", "-",
+                                "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", path], stdin=subprocess.PIPE)
+        for i in range(49):
+            f = np.full((160, 96, 3), 90, np.uint8)
+            x = 10 + int(((i + shift) % 49) * 1.6)
+            cv2.rectangle(f, (x, 60), (x + 14, 100), (255, 255, 255), -1)
+            enc.stdin.write(f.tobytes())
+        enc.stdin.close(); enc.wait()
+    clip(str(TMP / "ja.mp4"), 0); clip(str(TMP / "jb.mp4"), 20)
+    bank = compose.ClipBank({"a": [str(TMP / "ja.mp4")], "b": [str(TMP / "jb.mp4")]}, 96, 160)
+    runs = [compose.Run("a", 0.0, 1.0, 0.0), compose.Run("b", 1.0, 3.0, 0.4)]
+    compose.finalize_runs(runs, bank)
+    # at t=0.4 clip A shows frame ~6 (dot x~20); B has the same dot at frame ~ 6-20 mod 49 = 35 -> off ~ 35/16 s
+    assert abs(runs[1].off - 35 / 16.0) < 0.2, runs[1].off
+    out = str(TMP / "up.mp4")
+    compose.upscale(str(TMP / "ja.mp4"), out, 192, 320)
+    c = cv2.VideoCapture(out)
+    assert (int(c.get(3)), int(c.get(4))) == (192, 320)
+
+
+@test
 def lipsync_on_video():
     repo, ck = os.environ.get("W2L_REPO"), os.environ.get("W2L_CKPT")
     if not (repo and ck):

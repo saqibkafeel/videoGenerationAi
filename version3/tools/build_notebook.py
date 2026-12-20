@@ -24,7 +24,7 @@ as a **character pack** → give it a **voice-over text *or* an mp3** → the te
 > ⚠️ **Read this first (honest limits)**
 > * **Wan2.1-T2V-1.3B only makes silent video from text.** It has no audio input and cannot reproduce a photo. So this notebook adds two things:
 >   **Wav2Lip** does the lip sync, and **VACE-1.3B** (the official Wan model that accepts a reference photo, 19.0 GB) keeps the face close to **your photo**. Mode `text` uses the pure T2V-1.3B (17.5 GB) as you asked: it follows the *description*, not the exact face.
-> * Wan 1.3B makes **480p** clips of about **5 s**. Longer speech reuses and cross-fades the clips of each emotion (looping), so a 10-minute lecture shows repeated movements. 144p / 240p / 360p / 720p are produced by resizing.
+> * Wan 1.3B makes **short clips (2–5 s) at 256p–480p**. Longer speech reuses the clips of each emotion (looping, with pose-matched cross-fades), so a 10-minute lecture shows repeated movements. **The video size you pick (144p … 1080p) is only the size of the finished file** – it does not change how much GPU memory Wan uses; that is set by `GEN_QUALITY` and `CLIP_SECONDS`. 720p/1080p are scaled up from Wan's real detail (no extra real detail).
 > * It **needs a GPU** (Colab T4 is the target) to make new clips. Lip sync and assembly also work on CPU. Clips are cached in the character pack, so after the first time most videos need **little or no GPU time**.
 > * Speed on a free T4 is **not measured yet** (bf16 is emulated on T4). Expect minutes per clip. Free GPU quota is limited by Google.
 
@@ -41,7 +41,10 @@ md(r'''
 |---|---|---|---|
 | **IDENTITY_MODE** `reference` | Uses **VACE-1.3B** (19.0 GB) with your photo as a reference → face, hair, clothes stay close to the photo. | – | – |
 | **IDENTITY_MODE** `text` | Uses **T2V-1.3B** (17.5 GB) with the text description only → the teacher *resembles the description*, not your exact face. | Switching mode later changes the model and **invalidates saved clips** (they are regenerated). | – |
-| **RESOLUTION** | Final video height of the short side (144/240/360/480/720). Wan itself always makes 480p. | Higher = sharper but larger files and slower lip sync. 720 is upscaled (no extra real detail). | Lower = faster, smaller. 144–240 look soft but are fine on phones. |
+| **RESOLUTION** | Size of the **finished** video, short side (144/240/360/480/720/1080). Default 720. | Bigger file, slower final encoding. Above Wan's real detail (352–480) the picture is scaled up with sharpening, so it is *larger*, not more detailed. 1080 gives 1080 × ~1872 for portrait photos (same shape as your photo). | Faster, smaller files. 144–240 look soft but are fine on phones. **It does not reduce GPU memory** (that is GEN_QUALITY / CLIP_SECONDS). |
+| **GEN_QUALITY** | The size Wan itself generates: `auto`, `standard` (480×832), `low` (352×624), `tiny` (256×448); portrait/landscape follows your photo. `auto` = `low` on a free T4, `standard` on GPUs with 22 GB+. | Higher = sharper face and hands, **more GPU memory and time** (standard ≈ 1.8× the work of low). | Lower = fits small GPUs, faster, but softer. `tiny` only if `low` still runs out of memory. |
+| **CLIP_SECONDS** (2–5) | Length of every Wan clip (33/49/65/81 frames at 16 fps). Longer speech loops these clips. | Longer = less visible repetition, but memory and time grow quickly (5 s ≈ 1.6× the work of 3 s). | Shorter = least memory and fastest; movements repeat sooner (hidden by cross-fades; use CLIP_VARIANTS 2–3 to vary them). |
+| **PRECISION** | Number format of the video model. `auto`: fp16 on a T4 (fast: it has fp16 cores but no bf16 cores), bf16 on newer GPUs. | `bf16` = the safest numbers, but **very slow on a T4**. | `fp16` is fast on a T4 but may overflow (black/garbled picture). If that happens the notebook automatically retries that clip in bf16. |
 | **STEPS** (15–50) | Denoising steps per clip. | More = cleaner face/hands, **time grows linearly** (50 ≈ 1.7× the time of 30). | Fewer = faster but flickery, blurry mouth/hands. Below 20 is not recommended. |
 | **GUIDE_SCALE** (3–8) | How strictly the video follows the prompt. | Higher = follows emotions/gestures more but can look stiff/over-sharp. | Lower = more natural/loose but may ignore gestures. 5 is Wan's default. |
 | **CLIP_VARIANTS** (1–3) | How many different clips per emotion. | More = less visible repetition in long videos but **N× more GPU time** and a bit more disk. | 1 = cheapest; movements repeat. |
@@ -65,8 +68,14 @@ code(r'''
 #@title ⚙️ 1. Settings + hardware check (run first)
 #@markdown **IDENTITY_MODE** – `reference`: your photo guides the face (VACE-1.3B, 19 GB, recommended). `text`: only the description (T2V-1.3B, 17.5 GB).
 IDENTITY_MODE = "reference"   #@param ["reference", "text"]
-#@markdown **RESOLUTION** – final video size (short side in pixels). Wan makes 480p; others are resized. Lower = faster/smaller.
-RESOLUTION = "360"            #@param ["144", "240", "360", "480", "720"]
+#@markdown **RESOLUTION** – size of the finished video (short side). 720 default. Only changes the output file, NOT the GPU memory.
+RESOLUTION = "720"            #@param ["144", "240", "360", "480", "720", "1080"]
+#@markdown **GEN_QUALITY** – size Wan generates. `auto` = low on a free T4 (fits in 15 GB). `standard` = 480p (sharper, more memory). `tiny` = emergency.
+GEN_QUALITY = "auto"         #@param ["auto", "standard", "low", "tiny"]
+#@markdown **CLIP_SECONDS** – length of each Wan clip. Shorter = less GPU memory and faster. 3 is a good balance.
+CLIP_SECONDS = 3              #@param [2, 3, 4, 5] {type:"raw"}
+#@markdown **PRECISION** – `auto` = fast fp16 on T4 with automatic bf16 fallback. `bf16` = safest but slow on T4.
+PRECISION = "auto"            #@param ["auto", "fp16", "bf16"]
 #@markdown **STEPS** – quality vs time for each Wan clip (30 default). More = cleaner but slower.
 STEPS = 30                    #@param {type:"slider", min:15, max:50, step:1}
 #@markdown **GUIDE_SCALE** – how strictly the prompt is followed (5 = default). Higher = stiffer, lower = looser.
@@ -156,7 +165,7 @@ if not HW["gpu_name"]:
           "Lip sync and assembly work on CPU, and clips already stored in a loaded character pack can be reused.")
 if HW["ram_gb"] < 11:
     print("⚠️ Less than 12 GB RAM. Wan may crash while loading; Kaggle/Colab free normally have enough.")
-print(f"\n✅ Mode: {IDENTITY_MODE} | final {RES}p | {STEPS} steps | {VARIANTS} variant(s) per emotion | packs in {PACKS_DIR}")
+print(f"\n✅ Mode: {IDENTITY_MODE} | final video {RES}p | Wan quality {GEN_QUALITY} | {CLIP_SECONDS}s clips | {STEPS} steps | {PRECISION} | {VARIANTS} variant(s) per emotion | packs in {PACKS_DIR}")
 ''')
 
 code(r'''
@@ -181,7 +190,7 @@ if HW["gpu_name"]:
 else:
     WAN_CKPT = ""
     print("ℹ️ No GPU → the Wan model is not downloaded now (it is only needed to create clips). Switch to a GPU runtime and run this cell again when needed.")
-WAN_CFG = dict(wan_repo=WAN_REPO, ckpt_dir=WAN_CKPT, ffmpeg=FFMPEG, workdir=WORK)
+WAN_CFG = dict(wan_repo=WAN_REPO, ckpt_dir=WAN_CKPT, ffmpeg=FFMPEG, workdir=WORK, precision=PRECISION)
 print("✅ Installed.")
 ''')
 
@@ -226,6 +235,7 @@ if LOAD_FROM.strip():
             from vgai3 import wan_setup as _ws
             WAN_CKPT = _ws.download_model(BASE, CH.mode); WAN_CFG["ckpt_dir"] = WAN_CKPT
     print(f"✅ Loaded character '{CH.name}' – look locked with seed {CH.seed}; {len(PACK.cached())} clip(s) already saved.")
+    print(f"   Locked Wan settings: {CH.size}, {CH.frame_num} frames, {CH.steps} steps (GEN_QUALITY / CLIP_SECONDS in cell 1 only apply to NEW characters).")
 else:
     img = IMAGE_PATH.strip()
     if not img:
@@ -242,7 +252,7 @@ else:
     if not img or not os.path.exists(img):
         raise SystemExit("No photo. Set IMAGE_PATH or upload one when asked.")
     CH, A, IDENT = nb.build_character(img, CHARACTER_NAME, WHO, OUTFIT, EXTRA, USE_CAPTION, BEHAVIOUR, PROMPT_OVERRIDE,
-                                      IDENTITY_MODE, SEED, STEPS, GUIDE_SCALE, PACK)
+                                      IDENTITY_MODE, SEED, STEPS, GUIDE_SCALE, PACK, GEN_QUALITY, CLIP_SECONDS, GPU_GB)
     print("🔎 What I measured in your photo:\n" + nb.describe(A))
     print("\n📝 IDENTITY PROMPT (locked into every clip):\n" + CH.identity)
     print("\nℹ️ Not happy? Edit WHO / OUTFIT / EXTRA above (or paste your own text in PROMPT_OVERRIDE) and run this cell again.")
@@ -377,6 +387,7 @@ RUNS = compose.plan_runs(TL)
 LABELS = compose.needed_emotions(RUNS)
 have = len(PACK.cached())
 print(f"This voice-over needs clips for: {', '.join(LABELS)}  ({len(LABELS) * VARIANTS} clips, {have} already saved in the pack)")
+print(f"Each clip: {CH.size} px, {CH.frame_num} frames (~{(CH.frame_num - 1) / 16:.0f}s), {CH.steps} steps. Progress is printed per clip; finished clips are kept if the session stops.")
 BANK = pipeline3.ensure_clips(PACK, CH, LABELS, VARIANTS, WAN_CFG)
 print("✅ Clips ready:", {k: len(v) for k, v in BANK.items()})
 ''')
@@ -422,7 +433,7 @@ md(r'''
 | Message | Meaning / fix |
 |---|---|
 | `NO_GPU` | Colab: Runtime → Change runtime type → T4 GPU, then run cells 1, 2, 3 (load) and continue. Kaggle: Settings → Accelerator → GPU T4. |
-| `OUT_OF_MEMORY` | Runtime → Restart session, run again (finished clips are kept). Close other notebooks using the GPU. |
+| `OUT_OF_MEMORY` | The runner already retries with smaller memory blocks. If it still fails: Runtime → Restart session, set `GEN_QUALITY = low` (or `tiny`) and/or `CLIP_SECONDS = 2`, make a **new** character (size is locked per character) and run again. Finished clips are kept. Picking a smaller RESOLUTION does **not** help (it is only the output size). |
 | `NO_FACE` | Use a front-facing photo with the whole face visible; in `text` mode the generated person must also face the camera. |
 | Face does not look like the photo | Use `IDENTITY_MODE = reference`. In `text` mode fill WHO / OUTFIT / EXTRA precisely. |
 | Mouth looks soft | Wav2Lip works at 96 px. Use a closer framing, or RESOLUTION 480. |
