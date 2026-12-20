@@ -340,6 +340,17 @@ def retry_logic_survives_oom_and_fp16_overflow():
 
 
 @test
+def progress_logs_every_step():
+    from vgai3 import wan_runner
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        got = [x for x in wan_runner.progress(range(3))]
+    out = buf.getvalue()
+    assert got == [0, 1, 2] and out.count("sampling step") == 3 and "3/3" in out
+
+
+@test
 def gen_size_and_clip_seconds():
     assert character.resolve_gen_size(True, "auto", 15) == "352*624" and character.resolve_gen_size(False, "auto", 15) == "624*352"
     assert character.resolve_gen_size(True, "auto", 40) == "480*832" and character.resolve_gen_size(True, "tiny", 80) == "256*448"

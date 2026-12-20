@@ -108,6 +108,8 @@ V2, V3 = f"{REPO_DIR}/version2", f"{REPO_DIR}/version3"
 for p in (V2, V3):
     if p not in sys.path:
         sys.path.insert(0, p)
+for _m in [m for m in sys.modules if m in ("vgai", "vgai3") or m.startswith(("vgai.", "vgai3."))]:
+    del sys.modules[_m]          # always use the freshly downloaded code (an older copy may still be loaded in this session)
 
 CHARACTER_NAME = re.sub(r"[^A-Za-z0-9_-]", "_", CHARACTER_NAME.strip()) or "my_teacher"
 RES, VARIANTS, STEPS, SEED = int(RESOLUTION), int(CLIP_VARIANTS), int(STEPS), int(SEED)
@@ -266,8 +268,8 @@ print("\n🎬 Full prompt of one clip (confident):\n" + CH.clip_prompt("speaks w
 
 code(r'''
 #@title 👀 4. (Optional) Preview looks – pick the best one
-#@markdown **PREVIEW_COUNT** – how many candidate looks (different seeds) to generate. 0 = skip. Each takes one Wan clip of GPU time.
-PREVIEW_COUNT = 2     #@param [0, 1, 2, 3] {type:"raw"}
+#@markdown **PREVIEW_COUNT** – how many candidate looks (different seeds) to generate. 0 = skip. **Each is a full Wan clip: on a free T4 expect several minutes to tens of minutes each** (a log line per step shows the estimate). Use 1 to save time.
+PREVIEW_COUNT = 1     #@param [0, 1, 2, 3] {type:"raw"}
 from IPython.display import Video, display
 PREVIEWS = []
 if PREVIEW_COUNT:

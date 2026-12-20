@@ -101,6 +101,23 @@ def write_mp4(video, out: str, fps: int, ffmpeg: str = "ffmpeg", crf: int = 14):
     os.replace(tmp, out)
 
 
+# ------------------------------------------------------------------ progress
+def progress(iterable, *a, **k):
+    """Replacement for tqdm inside Wan: one clear log line per denoising step with a time estimate
+    (tqdm's carriage-return bar never reaches the notebook, which looked like a hang)."""
+    items = list(iterable)
+    n = len(items)
+    t0 = time.time()
+    for i, x in enumerate(items, 1):
+        yield x
+        el = time.time() - t0
+        left = el / i * (n - i)
+        extra = ""
+        if i == 2 and left > 25 * 60:
+            extra = "  <- slow on this GPU; consider GEN_QUALITY=low, CLIP_SECONDS=2 or fewer STEPS"
+        log(f"   sampling step {i}/{n}  {el:.0f}s elapsed, about {left / 60:.1f} min left for this clip{extra}")
+
+
 # ------------------------------------------------------------------ memory-safe generation
 def _is_oom(e: BaseException) -> bool:
     import torch
@@ -204,6 +221,8 @@ def main(job_path: str) -> int:
     Cached = make_cached_encoder(store)
     t2v_mod.T5EncoderModel = Cached
     vace_mod.T5EncoderModel = Cached
+    t2v_mod.tqdm = progress
+    vace_mod.tqdm = progress
     wan_attn.install()                      # memory-safe attention (also replaces the flash_attn requirement)
 
     dtype = pick_dtype(job.get("precision", "auto"))
@@ -224,6 +243,7 @@ def main(job_path: str) -> int:
         t1 = time.time()
         log(f"CLIP {i + 1}/{len(todo)}: {c['label']}")
         torch.cuda.reset_peak_memory_stats()
+        log("   preparing (VAE encode / moving model to GPU) ...")
 
         def make():
             kw = dict(size=size, frame_num=job["frame_num"], shift=job["shift"], sample_solver="unipc", sampling_steps=job["steps"],
@@ -240,6 +260,7 @@ def main(job_path: str) -> int:
                 log("OUT_OF_MEMORY on the GPU even with the smallest blocks. Lower GEN_QUALITY or CLIP_SECONDS, restart the session and run again.")
                 return 3
             raise
+        log("   writing clip ...")
         write_mp4(video, c["out"], cfg.sample_fps, job.get("ffmpeg", "ffmpeg"))
         del video
         _cleanup()
